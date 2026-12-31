@@ -1,0 +1,41 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SignBridge Counter — ASL to text for service desks</title>
+<style>body{font-family:system-ui,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem;line-height:1.5}button,input,textarea{font:inherit;padding:.6rem;margin:.3rem 0;width:100%}button{background:#111;color:#fff;border:0;border-radius:8px;cursor:pointer}.card{border:1px solid #ccc;border-radius:12px;padding:1rem;margin:1rem 0}.big{font-size:1.6rem;font-weight:700}small{color:#555}</style></head>
+<body><h1>SignBridge Counter</h1>
+<p>For Deaf customers at a service desk, clinic, bank or shop: upload a short ASL clip, get large-print English staff can act on, then type a reply and show it back. No account for the customer, the page itself stores nothing and deletes the uploaded file from Sign-Speak after translation.</p>
+<div class="card"><h2>1. Translate signing (Sign-Speak IRIS 5)</h2>
+<label>Sign-Speak publishable API key (kept only in this tab, never saved; never paste a secret key)<input id="key" type="password" placeholder="s8k_pk_..." autocomplete="off"></label>
+<label>ASL video clip<input id="file" type="file" accept="video/*"></label>
+<button id="go">Translate with IRIS 5</button>
+<button id="demo">Demo mode (sample output, no API call)</button>
+<p id="status" role="status"></p><p class="big" id="out"></p><div id="segs"></div></div>
+<div class="card"><h2>2. Staff reply, shown large</h2>
+<textarea id="reply" rows="3" placeholder="Type reply for the customer..."></textarea>
+<button id="show">Show reply full-screen size</button><p class="big" id="replyOut"></p></div>
+<small>Built solo for the IRIS 5 Hackathon. Flow per docs.sign-speak.com/quickstart: POST /v1/files (purpose=input before file) → poll file until ready → POST /v1/sign/translations {model:"iris.5.glance",input:{file_id}} → poll until completed. Demo mode is labelled and makes no API call.</small>
+<script>
+const BASE="https://api.sign-speak.com/v1",MODEL="iris.5.glance",$=id=>document.getElementById(id);
+$("demo").onclick=()=>{$("status").textContent="Demo mode — sample only, not a real translation.";$("out").textContent="“I need to renew my prescription, please.”";};
+$("show").onclick=()=>{$("replyOut").textContent=$("reply").value;};
+async function req(path,key,opts={}){const r=await fetch(BASE+path,{...opts,headers:{Authorization:"Bearer "+key,...(opts.headers||{})}});let j={};try{j=await r.json()}catch(e){} if(!r.ok)throw new Error(r.status+" "+JSON.stringify(j).slice(0,300));return j;}
+const sleep=ms=>new Promise(s=>setTimeout(s,ms));
+$("go").onclick=async()=>{
+ const key=$("key").value.trim(),f=$("file").files[0];
+ if(!key||!f){$("status").textContent="Add your API key and a video clip first.";return;}
+ try{
+  $("status").textContent="Uploading to Sign-Speak…";
+  const fd=new FormData();fd.append("purpose","input");fd.append("file",f); // purpose MUST precede file
+  let file=await req("/files",key,{method:"POST",body:fd});
+  for(let i=0;i<40&&file.status!=="ready";i++){if(file.status==="rejected")throw new Error("file rejected: "+JSON.stringify(file).slice(0,200));await sleep(3000);file=await req("/files/"+file.id,key);}
+  if(file.status!=="ready")throw new Error("file not ready: "+file.status);
+  $("status").textContent="Translating with iris.5.glance…";
+  let job=await req("/sign/translations",key,{method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":crypto.randomUUID()},body:JSON.stringify({model:MODEL,input:{file_id:file.id}})});
+  for(let i=0;i<80&&job.status!=="completed";i++){if(["failed","rejected","error","canceled"].includes(job.status))throw new Error(JSON.stringify(job).slice(0,300));await sleep(3000);job=await req("/sign/translations/"+job.id,key);}
+  if(job.status!=="completed")throw new Error("translation not completed: "+job.status);
+  $("out").textContent="“"+(job.text||"")+"”";
+  $("segs").textContent=(job.segments||[]).map(s=>(s.start??"")+"–"+(s.end??"")+": "+(s.text||"")).join("\n");
+  try{await req("/files/"+file.id,key,{method:"DELETE"});}catch(e){}
+  $("status").textContent="Done.";
+ }catch(e){$("status").textContent="API error: "+e.message;}
+};
+</script></body></html>
